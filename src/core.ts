@@ -228,10 +228,8 @@ export {
   parseDocumentId,
   isValidDocumentId,
   getOrCreateDocumentId,
-  DEFAULT_RELAY_URL,
-  DEFAULT_BLOSSOM_URL,
-  DEFAULT_DISCOVERY_URL,
   getServiceConfig,
+  RuntimeConfigError,
   useServiceConfig,
 } from './config/index.js';
 

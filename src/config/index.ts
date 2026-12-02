@@ -111,20 +111,8 @@ export function getOrCreateDocumentId(
 }
 
 // ============================================
-// Default Service URLs
+// Runtime service configuration
 // ============================================
-
-/** Default Cloistr relay URL */
-export const DEFAULT_RELAY_URL = 'wss://relay.cloistr.xyz'
-
-/** Default Blossom storage URL */
-export const DEFAULT_BLOSSOM_URL = 'https://nostr.download'
-
-/** Default Cloistr discovery service URL */
-export const DEFAULT_DISCOVERY_URL = 'https://discover.cloistr.xyz'
-
-/** Default Cloistr signer (NIP-46 bunker) URL */
-export const DEFAULT_SIGNER_URL = 'https://signer.cloistr.xyz'
 
 /**
  * Name of the global the container writes its runtime configuration to.
@@ -137,10 +125,9 @@ export const RUNTIME_CONFIG_GLOBAL = '__CLOISTR_CONFIG__'
 /**
  * Runtime configuration, written by the container at startup.
  *
- * Every field is optional. An absent field means "use the build-time value, or
- * failing that the default", so an image with no runtime configuration behaves
- * exactly as it did before this mechanism existed. That is deliberate: it is
- * what makes adopting this safe for a live service.
+ * An absent field means "use the build-time VITE_* value". There is NO
+ * default after that: a URL found in neither place is an error, shown on the
+ * page, never a silent fallback to production (see getServiceConfig).
  */
 export interface RuntimeConfig {
   relayUrl?: string
@@ -171,8 +158,8 @@ declare global {
 /**
  * Configuration for Cloistr services.
  *
- * Resolved from runtime configuration, then build-time environment variables,
- * then defaults.
+ * Resolved from runtime configuration, then build-time environment variables.
+ * Nothing else: see getServiceConfig.
  */
 export interface ServiceConfig {
   relayUrl: string
@@ -248,12 +235,69 @@ function checkScheme(field: string, value: string): void {
 }
 
 /**
+ * Thrown when the runtime config lacks a value and nothing else supplies it.
+ * The same name and banner as @cloistr/ui's runtimeConfig, so a page shows one
+ * error listing everything missing.
+ */
+export class RuntimeConfigError extends Error {
+  constructor(readonly keys: string[]) {
+    super(
+      `Cloistr runtime config has no ${keys.join(', ')}. /config.js did not load or does not ` +
+        `set them, so this page will not guess which servers to use.`
+    )
+    this.name = 'RuntimeConfigError'
+  }
+}
+
+const ERROR_ELEMENT_ID = 'cloistr-config-error'
+
+function showConfigError(keys: string[]): void {
+  if (typeof document === 'undefined') return
+  const parent = document.body ?? document.documentElement
+  if (!parent) return
+  let el = document.getElementById(ERROR_ELEMENT_ID)
+  if (!el) {
+    el = document.createElement('div')
+    el.id = ERROR_ELEMENT_ID
+    el.setAttribute('role', 'alert')
+    el.setAttribute(
+      'style',
+      'position:fixed;top:0;left:0;right:0;z-index:2147483647;padding:12px 16px;' +
+        'background:#7f1d1d;color:#fff;font:14px/1.4 system-ui,sans-serif;'
+    )
+    el.dataset.keys = ''
+    parent.appendChild(el)
+  }
+  const all = new Set((el.dataset.keys ?? '').split(',').filter(Boolean))
+  for (const k of keys) all.add(k)
+  el.dataset.keys = [...all].join(',')
+  el.textContent =
+    `This page is not configured: /config.js is missing ${[...all].join(', ')}. ` +
+    `It will not connect to any server until that is fixed.`
+}
+
+/** Environment implied by the page's own hostname, when it is a Cloistr host. */
+function environmentFromOwnHost(): string | undefined {
+  if (typeof window === 'undefined' || !window.location) return undefined
+  const hostname = window.location.hostname
+  if (hostname.endsWith('.staging.cloistr.xyz') || hostname === 'staging.cloistr.xyz') {
+    return 'staging'
+  }
+  if (hostname.endsWith('.cloistr.xyz') || hostname === 'cloistr.xyz') return 'production'
+  return undefined
+}
+
+/**
  * Get service configuration.
  *
  * Resolution order for each value, highest first:
  *   1. Runtime configuration written by the container at startup.
  *   2. Build-time environment variable baked into the bundle.
- *   3. The default.
+ * FAILS CLOSED: a URL in neither place throws RuntimeConfigError and shows a
+ * banner naming it. There used to be production defaults here, so a staging
+ * page whose /config.js failed to load talked to the production relay and
+ * signer without a sign. environment comes from the config, else from the
+ * page's own cloistr.xyz / staging.cloistr.xyz hostname, else it is missing too.
  *
  * Runtime wins because the image is built once, with production values baked
  * in, and then run in more than one environment.
@@ -270,56 +314,50 @@ export function getServiceConfig(): ServiceConfig {
   const runtime = getRuntimeConfig()
 
   // Support both Vite and CRA environment variable patterns
-  const getEnv = (viteKey: string, craKey: string, defaultValue: string): string => {
+  const getEnv = (viteKey: string, craKey: string): string => {
     if (typeof import.meta !== 'undefined' && (import.meta as any).env) {
-      return (import.meta as any).env[viteKey] || defaultValue
+      return (import.meta as any).env[viteKey] || ''
     }
     if (typeof process !== 'undefined' && process.env) {
-      return process.env[craKey] || defaultValue
+      return process.env[craKey] || ''
     }
-    return defaultValue
+    return ''
   }
 
-  const resolve = (
-    field: keyof RuntimeConfig,
-    viteKey: string,
-    craKey: string,
-    defaultValue: string
-  ): string => {
+  const missing: string[] = []
+  const resolve = (field: keyof RuntimeConfig, viteKey: string, craKey: string): string => {
     const fromRuntime = runtime[field]
     if (typeof fromRuntime === 'string' && fromRuntime !== '') {
       checkScheme(field, fromRuntime)
       return fromRuntime
     }
-    return getEnv(viteKey, craKey, defaultValue)
+    const fromBuild = getEnv(viteKey, craKey)
+    if (!fromBuild) missing.push(field)
+    return fromBuild
   }
 
   const appUrl =
     typeof runtime.appUrl === 'string' && runtime.appUrl !== '' ? runtime.appUrl : undefined
   if (appUrl) checkScheme('appUrl', appUrl)
 
-  return {
-    relayUrl: resolve('relayUrl', 'VITE_RELAY_URL', 'REACT_APP_RELAY_URL', DEFAULT_RELAY_URL),
-    blossomUrl: resolve(
-      'blossomUrl',
-      'VITE_BLOSSOM_URL',
-      'REACT_APP_BLOSSOM_URL',
-      DEFAULT_BLOSSOM_URL
-    ),
-    discoveryUrl: resolve(
-      'discoveryUrl',
-      'VITE_DISCOVERY_URL',
-      'REACT_APP_DISCOVERY_URL',
-      DEFAULT_DISCOVERY_URL
-    ),
-    signerUrl: resolve('signerUrl', 'VITE_SIGNER_URL', 'REACT_APP_SIGNER_URL', DEFAULT_SIGNER_URL),
+  const config: ServiceConfig = {
+    relayUrl: resolve('relayUrl', 'VITE_RELAY_URL', 'REACT_APP_RELAY_URL'),
+    blossomUrl: resolve('blossomUrl', 'VITE_BLOSSOM_URL', 'REACT_APP_BLOSSOM_URL'),
+    discoveryUrl: resolve('discoveryUrl', 'VITE_DISCOVERY_URL', 'REACT_APP_DISCOVERY_URL'),
+    signerUrl: resolve('signerUrl', 'VITE_SIGNER_URL', 'REACT_APP_SIGNER_URL'),
     appUrl,
     environment:
       typeof runtime.environment === 'string' && runtime.environment !== ''
         ? runtime.environment
-        : 'production',
+        : (environmentFromOwnHost() ?? ''),
     services: runtime.services && typeof runtime.services === 'object' ? runtime.services : {},
   }
+  if (!config.environment) missing.push('environment')
+  if (missing.length > 0) {
+    showConfigError(missing)
+    throw new RuntimeConfigError(missing)
+  }
+  return config
 }
 
 /**

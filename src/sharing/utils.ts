@@ -282,7 +282,10 @@ export async function createShare(
     // them, which is both wrong and hard to notice.
     const baseUrl = typeof window !== 'undefined'
       ? `${window.location.origin}${window.location.pathname}`
-      : (getServiceConfig().appUrl ?? 'https://docs.cloistr.xyz');
+      : getServiceConfig().appUrl;
+    if (!baseUrl) {
+      throw new Error('[sharing] no appUrl in the runtime config: cannot build a share link outside a browser');
+    }
 
     link = generateShareLink(
       baseUrl,

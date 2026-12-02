@@ -71,7 +71,8 @@ describe('@cloistr/collab-common/core', () => {
     expect(core.generateDocumentId).toBeTypeOf('function');
     expect(core.parseDocumentId).toBeTypeOf('function');
     expect(core.getServiceConfig).toBeTypeOf('function');
-    expect(core.DEFAULT_RELAY_URL).toBeTypeOf('string');
+    expect(core.RuntimeConfigError).toBeTypeOf('function');
+    expect((core as any).DEFAULT_RELAY_URL).toBeUndefined();
   });
 
   it('does NOT export React hooks or components', async () => {
